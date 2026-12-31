@@ -1,0 +1,3 @@
+#event_simpleName=DnsRequest
+| DomainName=/(kaquanhao\.oss-cn-hongkong\.aliyuncs\.com|td-pool-01\.f1push-eino\.workers\.dev|c05\.45-39-198-18\.sslip\.io|plexmex1bcd\.tech|autodiscover\.asmvenditavoghera\.it)$/i
+| groupBy([ComputerName, ContextBaseFileName, DomainName], function=count())
