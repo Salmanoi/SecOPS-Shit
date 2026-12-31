@@ -1,0 +1,3 @@
+#event_simpleName=ProcessRollup2 ParentBaseFileName=w3wp.exe
+| CommandLine=/machineKey|validationKey|decryptionKey|AutoGenKey|aspnet_regiis/i
+| table([@timestamp, ComputerName, FileName, CommandLine])
