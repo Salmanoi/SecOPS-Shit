@@ -1,0 +1,3 @@
+#event_simpleName=ProcessRollup2 ParentBaseFileName=w3wp.exe FileName=vbc.exe
+| bucket(span=10s, field=ComputerName, function=count())
+| _count>=2
