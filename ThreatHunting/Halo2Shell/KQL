@@ -1,0 +1,89 @@
+let  Lookback = 30d;
+let seqWindow = 60s;
+let iocIPs = dynamic(["103.77.192.145", "69.8.133.250", "213.218.161.200"]);
+let shells = dynamic(["cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "mshta.exe"]);
+let sentMarker = @"attachments\sentitems\";
+union isfuzzy=true
+(
+W3CIISLog
+| where TimeGenerated > ago(Lookback)
+| extend Method = toupper(tostring(column_ifexists("csMethod", ""))),
+Stem   = trim_end("/", tolower(tostring(column_ifexists("csUriStem", "")))),
+Query  = tolower(tostring(column_ifexists("csUriQuery", ""))),
+// IIS W3C logs encode spaces in the User-Agent as '+'
+UA     = replace_string(tostring(column_ifexists("csUserAgent", "")), "+", " "),
+Status = tostring(column_ifexists("scStatus", "")),
+SourceIP = tostring(column_ifexists("cIP", "")),
+Host   = coalesce(tostring(column_ifexists("sComputerName", "")),
+tostring(column_ifexists("Computer", "")),
+tostring(column_ifexists("csHost", "")))
+| extend IsTicket   = Method == "POST" and Stem endswith "/api/tickets"
+| extend IsWarn201  = IsTicket and Query contains "includeallwarnings=true" and Status == "201",
+IsPreview  = Method == "POST" and Stem endswith "/api/emailtemplate/preview",
+IsBadUA    = UA contains "halo2shell" or UA contains "(halo-fp)",
+IsIocIP    = SourceIP in (iocIPs)
+| where IsTicket or IsPreview or IsBadUA or IsIocIP
+// Group ticket POSTs together per client IP and host so prev() reads the preceding ticket POST
+| sort by SourceIP asc, Host asc, IsTicket asc, TimeGenerated asc
+| extend PrevIP = prev(SourceIP), PrevHost = prev(Host), PrevTicket = prev(IsTicket),
+PrevWarn = prev(IsWarn201), PrevTime = prev(TimeGenerated)
+| extend IsSeq = IsWarn201 and PrevTicket and not(PrevWarn)
+and PrevIP == SourceIP and PrevHost == Host
+and (TimeGenerated - PrevTime) between (0s .. 60s)
+| where IsSeq or IsPreview or IsBadUA or IsIocIP
+| extend Reason = strcat_array(set_difference(pack_array(
+iff(IsSeq, strcat("POST /api/Tickets then POST /api/Tickets?includeallwarnings=true HTTP 201 from same IP/host within ", tostring(TimeGenerated - PrevTime)), ""),
+iff(IsBadUA, "Halo2Shell tooling User-Agent (trivially changed)", ""),
+iff(IsIocIP, "Huntress-reported Halo2Shell source IP", ""),
+iff(IsPreview, "POST /api/EmailTemplate/preview (template render path)", "")), dynamic([""])), "; "),
+Confidence = case(IsIocIP or (IsBadUA and (IsTicket or IsPreview)), "High",
+IsSeq or IsBadUA, "Medium",
+"Low")
+| project Timestamp = TimeGenerated, SourceTable = "W3CIISLog", Host, SourceIP,
+Evidence = strcat(Method, " ", Stem, iff(isnotempty(Query) and Query != "-", strcat("?", Query), ""),
+" status=", Status, " UA=", UA,
+iff(IsSeq, strcat(" prior_ticket_post=", tostring(PrevTime)), "")),
+Reason, Confidence
+),
+ ( DeviceProcessEvents
+    | where TimeGenerated > ago(Lookback)
+    | where FileName in~ (shells) or FileName =~ "wkhtmltoimage.exe"
+         or InitiatingProcessFileName =~ "wkhtmltoimage.exe"
+         or InitiatingProcessParentFileName =~ "wkhtmltoimage.exe"
+         or ProcessCommandLine contains "sentitems"
+         or FolderPath contains "sentitems"
+    // Normalise: lowercase, '/'->'\', collapse escaped '\\', strip quotes. Plain string ops only.
+    | extend Cmd  = tolower(replace_string(replace_string(replace_string(tostring(ProcessCommandLine), "/", @"\"), @"\\", @"\"), '"', "")),
+             Path = tolower(replace_string(tostring(FolderPath), "/", @"\"))
+    | extend SentIdx = indexof(Cmd, sentMarker)
+    | extend SentTail = iff(SentIdx >= 0, substring(Cmd, SentIdx + strlen(sentMarker)), "")
+    | extend Ps1End = indexof(SentTail, ".ps1"), ExeEnd = indexof(SentTail, ".exe")
+    // Take the last path segment before .ps1/.exe, so extra subdirectories under SentItems still match
+    | extend Ps1Parts = split(iff(Ps1End >= 0, substring(SentTail, 0, Ps1End), ""), @"\"),
+             ExeParts = split(iff(ExeEnd >= 0, substring(SentTail, 0, ExeEnd), ""), @"\")
+    | extend Ps1Name = tostring(Ps1Parts[array_length(Ps1Parts) - 1]),
+             ExeName = tostring(ExeParts[array_length(ExeParts) - 1])
+    | extend IsSentPs1    = SentIdx >= 0 and Ps1End >= 0 and Ps1Name startswith "r-",
+             IsSentRevExe = Cmd contains "--reverse"
+                            and ((SentIdx >= 0 and ExeEnd >= 0 and ExeName startswith "h-")
+                                 or (Path contains sentMarker and FileName startswith "h-" and FileName endswith ".exe")),
+             IsW3wpWk       = InitiatingProcessFileName =~ "w3wp.exe" and FileName =~ "wkhtmltoimage.exe",
+             IsWkShell      = InitiatingProcessFileName =~ "wkhtmltoimage.exe" and FileName in~ (shells),
+             IsWkShellChild = InitiatingProcessParentFileName =~ "wkhtmltoimage.exe" and InitiatingProcessFileName in~ (shells),
+             IsW3wpShell    = InitiatingProcessFileName =~ "w3wp.exe" and FileName in~ (shells)
+    | where IsSentPs1 or IsSentRevExe or IsW3wpWk or IsWkShell or IsWkShellChild or IsW3wpShell
+    | extend Reason = strcat_array(set_difference(pack_array(
+                 iff(IsSentRevExe, @"Attachments\SentItems\...\h-*.exe --reverse (reverse shell)", ""),
+                 iff(IsSentPs1, @"Script executed from Attachments\SentItems\...\r-*.ps1", ""),
+                 iff(IsWkShell, "wkhtmltoimage.exe spawned shell/script host (template-render RCE indicator)", ""),
+                 iff(IsWkShellChild, "Child of shell spawned by wkhtmltoimage.exe", ""),
+                 iff(IsW3wpShell, "w3wp.exe spawned shell/script host directly", ""),
+                 iff(IsW3wpWk, "w3wp.exe spawned wkhtmltoimage.exe (may be legitimate HaloPSA rendering)", "")), dynamic([""])), "; "),
+             Confidence = case(IsSentRevExe or IsSentPs1 or IsWkShell or IsWkShellChild, "High",
+                               IsW3wpShell or IsW3wpWk, "Medium",
+                               "Low")
+    | project Timestamp = TimeGenerated, SourceTable = "DeviceProcessEvents", Host = DeviceName, SourceIP = "",
+              Evidence = strcat(InitiatingProcessParentFileName, " > ", InitiatingProcessFileName, " > ", FileName,
+                                " | path: ", FolderPath, " | cmd: ", ProcessCommandLine,
+                                " | parent_cmd: ", InitiatingProcessCommandLine, " | user: ", AccountName),
+              Reason, Confidence)
