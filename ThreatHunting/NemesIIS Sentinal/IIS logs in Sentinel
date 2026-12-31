@@ -1,0 +1,5 @@
+W3CIISLog
+| where TimeGenerated > ago(14d)
+| extend u = urldecode(strcat(csUriStem, " ", csUriQuery))
+| where u matches regex @"(/...){7,8}/Windows/WinSxS//*aspnet_webadmin_b03f5f7f11d50a3a" or u has_any ("”,1)", "\u2028") or u matches regex @"/o[a-z0-9]{6}.txt"
+| project TimeGenerated, Computer, cIP, csMethod, csUriStem, scStatus
