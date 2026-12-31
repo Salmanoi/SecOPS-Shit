@@ -1,0 +1,4 @@
+union DeviceFileEvents, DeviceProcessEvents
+| where Timestamp > ago(14d)
+| where FileName matches regex @"^vti[0-9a-f]{6}.aspx$" or FolderPath has_any ("EdgeComponentStaging", @"ProgramData\netsvc", "WinHost") or FileName in~ ("iis2.exe","nms_stage.exe","dl_curl.bat") or ProcessCommandLine matches regex @"MicrosoftEdgeUpdateTask[0-9a-f]{4}|[0-9a-f]{8}_svc.cmd"
+| project Timestamp, DeviceName, ActionType, FileName, FolderPath, ProcessCommandLine
