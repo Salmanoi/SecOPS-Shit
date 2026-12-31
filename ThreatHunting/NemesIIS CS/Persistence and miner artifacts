@@ -1,0 +1,2 @@
+#event_simpleName=ProcessRollup2 event_platform=Win
+| CommandLine=/MicrosoftEdgeUpdateTask[0-9a-f]{4}|EdgeComponentStaging|[0-9a-f]{8}_svc\.cmd|MicrosoftEdgeUpdate\.cmd|ProgramData\\netsvc|nm-helper\.exe|GodPotato|_vti_[0-9a-f]{6}\.aspx|iis2\.exe|finalnimagent|WinHost|nms_stage|dl_curl\.bat|WHDL_curl/i
