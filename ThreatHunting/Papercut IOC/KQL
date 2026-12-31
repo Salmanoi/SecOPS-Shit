@@ -1,0 +1,92 @@
+let Lookback = 30d;
+let HostFilter = dynamic([]);          // e.g. dynamic(["appsrv01","appsrv01.corp.local"]); empty = all hosts
+let IncludeGenericRestarts = array_length(HostFilter) > 0;   // host reboot events (1074/6005/6006/6008) only when hosts are scoped
+let AppKeywords = dynamic(["papercut", "pc-app", "pc-server", "app-server", "application server"]);  // adjust to local service/process names
+let AppTerms = dynamic(["scan action", "Scan to Archive", "pcsite", "self-registration", "Generic Device", "devxtfuzd", "device limit", "server.log", "lib-ext"]);
+let RestartTerms = dynamic(["restart", "restarted", "stopped", "stopping", "started", "starting", "shutdown", "killed", "terminated", "exited", "crash", "crashed", "truncate", "truncated", "deleted", "removed", "rotated"]);
+union isfuzzy=true
+(
+    Syslog
+    | where TimeGenerated > ago(Lookback)
+    | where SyslogMessage has_any (AppTerms)
+        or ((ProcessName has_any (AppKeywords) or SyslogMessage has_any (AppKeywords)) and SyslogMessage has_any (RestartTerms))
+    | project TimeGenerated, Host = coalesce(HostName, Computer), SourceTable = "Syslog",
+              EventId = "", Account = "", Process = ProcessName, Evidence = SyslogMessage,
+              Context = bag_pack("Facility", Facility, "Severity", SeverityLevel, "HostIP", HostIP)
+),
+(
+    Event
+    | where TimeGenerated > ago(Lookback)
+    | extend Desc = strcat(RenderedDescription, " ", tostring(EventData))
+    | where Desc has_any (AppTerms)
+        or EventID == 104                                            // event log cleared
+        or (EventID in (7031, 7034, 7036, 7040, 7045) and Desc has_any (AppKeywords))   // app service state/config change
+        or (Source has_any (AppKeywords) and Desc has_any (RestartTerms))
+        or (IncludeGenericRestarts and EventID in (1074, 6005, 6006, 6008))
+    | project TimeGenerated, Host = Computer, SourceTable = "Event",
+              EventId = tostring(EventID), Account = UserName, Process = Source, Evidence = Desc,
+              Context = bag_pack("EventLog", EventLog, "Level", EventLevelName)
+),
+(
+    SecurityEvent
+    | where TimeGenerated > ago(Lookback)
+    | where EventID in (1102, 4719, 4656, 4663, 4670, 4688, 4697)
+    | extend Obj = tostring(column_ifexists("ObjectName", "")),
+             Cmd = tostring(column_ifexists("CommandLine", "")),
+             Svc = tostring(column_ifexists("ServiceName", ""))
+    | where EventID in (1102, 4719)                                  // security log cleared / audit policy changed
+        or (EventID in (4656, 4663, 4670) and (Obj contains "server.log" or Obj contains "lib-ext"))
+        or (EventID == 4688 and (Cmd contains "server.log" or Cmd contains "lib-ext"
+                                 or (Cmd has_any (AppKeywords) and Cmd has_any ("stop", "restart", "kill", "taskkill", "delete"))))
+        or (EventID == 4697 and Svc has_any (AppKeywords))
+    | project TimeGenerated, Host = Computer, SourceTable = "SecurityEvent",
+              EventId = tostring(EventID),
+              Account = coalesce(tostring(column_ifexists("SubjectUserName", "")), Account),
+              Process = coalesce(tostring(column_ifexists("NewProcessName", "")), tostring(column_ifexists("ProcessName", ""))),
+              Evidence = strcat(Activity, " | ", Obj, " ", Cmd, " ", Svc),
+              Context = bag_pack("AccessMask", tostring(column_ifexists("AccessMask", "")),
+                                 "ParentProcess", tostring(column_ifexists("ParentProcessName", "")),
+                                 "SubjectLogonId", tostring(column_ifexists("SubjectLogonId", "")))
+),
+(
+    CommonSecurityLog
+    | where TimeGenerated > ago(Lookback)
+    | extend Txt = strcat(Activity, " ", Message, " ", AdditionalExtensions)
+    | where Txt has_any (AppTerms)
+        or ((DeviceProduct has_any (AppKeywords) or DeviceVendor has_any (AppKeywords)) and Txt has_any (RestartTerms))
+    | project TimeGenerated, Host = coalesce(DeviceName, Computer, SourceHostName), SourceTable = "CommonSecurityLog",
+              EventId = tostring(DeviceEventClassID), Account = coalesce(SourceUserName, DestinationUserName),
+              Process = coalesce(SourceProcessName, DeviceProduct), Evidence = Txt,
+              Context = bag_pack("Vendor", DeviceVendor, "Product", DeviceProduct, "SrcIP", SourceIP,
+                                 "DstIP", DestinationIP, "DstPort", DestinationPort, "DstUser", DestinationUserName)
+)
+| where array_length(HostFilter) == 0 or Host has_any (HostFilter)
+| extend m = tolower(Evidence)
+| extend Indicator = case(
+    m contains "created a new scan action" and m contains "scan to archive", "App: new 'Scan to Archive' scan action",
+    m contains "server \"pcsite\"" or m contains "pcsite.local" or m contains "pcsite", "App: Site Server pcsite / pcsite.local",
+    m contains "new internal user account created via card self-registration", "App: internal user via card self-registration",
+    m contains "development/beta generic device", "App: 'Development/Beta Generic Device'",
+    m matches regex @"device\\+dev[a-z0-9]{5,}", "App: random-looking device name (device\\dev*)",
+    m contains "device limit", "App: device limit warning (UNVERIFIED indicator)",
+    SourceTable == "SecurityEvent" and EventId == "1102", "Tamper: Security log cleared",
+    SourceTable == "Event" and EventId == "104", "Tamper: Windows event log cleared",
+    SourceTable == "SecurityEvent" and EventId == "4719", "Tamper: audit policy changed",
+    m contains "lib-ext" and m contains ".jar", "File: JAR referenced in server/lib-ext",
+    m contains "lib-ext", "File: lib-ext reference",
+    m contains "server.log", "Tamper: server.log access/modification/reference",
+    SourceTable == "Event" and EventId in ("1074", "6005", "6006", "6008"), "Restart: host shutdown/restart (context)",
+    m has_any (RestartTerms) or EventId in ("7031", "7034", "7036", "7040", "7045", "4697"), "Restart: app service state change",
+    "Other")
+| where Indicator != "Other"
+| extend Weight = case(
+    Indicator has "UNVERIFIED", 1,
+    Indicator startswith "App:" or Indicator startswith "Tamper:" or Indicator startswith "File: JAR", 3,
+    Indicator startswith "Restart: host", 1,
+    2)
+| sort by Host asc, TimeGenerated asc
+| extend PrevOnHost = iff(prev(Host) == Host, strcat(format_datetime(prev(TimeGenerated), "yyyy-MM-dd HH:mm:ss"), " ", prev(Indicator)), ""),
+         NextOnHost = iff(next(Host) == Host, strcat(format_datetime(next(TimeGenerated), "yyyy-MM-dd HH:mm:ss"), " ", next(Indicator)), "")
+| project TimeGenerated, Host, SourceTable, Indicator, Weight, EventId, Account, Process,
+          Evidence = substring(Evidence, 0, 1500), Context, PrevOnHost, NextOnHost
+| sort by TimeGenerated desc
