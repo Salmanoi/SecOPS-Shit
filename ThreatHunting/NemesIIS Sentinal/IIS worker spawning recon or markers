@@ -1,0 +1,4 @@
+DeviceProcessEvents
+| where Timestamp > ago(14d) and InitiatingProcessFileName =~ "w3wp.exe"
+| where FileName in~ ("whoami.exe","hostname.exe","ipconfig.exe","tasklist.exe","netstat.exe","net.exe","net1.exe","route.exe","certutil.exe") or ProcessCommandLine matches regex @"NEMESIIS|_NEM|\Windows\TEMP\o[a-z0-9]{6}.txt|(nmx|nem)[0-9a-f]{8}.txt|echo RCE:&set /a"
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine
