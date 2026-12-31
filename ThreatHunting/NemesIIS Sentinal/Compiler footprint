@@ -1,0 +1,4 @@
+DeviceProcessEvents
+| where Timestamp > ago(14d) and InitiatingProcessFileName =~ "w3wp.exe" and FileName =~ "vbc.exe"
+| summarize n=count() by DeviceName, bin(Timestamp, 10s)
+| where n >= 2
