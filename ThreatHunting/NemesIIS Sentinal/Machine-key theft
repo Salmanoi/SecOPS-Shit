@@ -1,0 +1,4 @@
+DeviceProcessEvents
+| where InitiatingProcessFileName =~ "w3wp.exe" or InitiatingProcessParentFileName =~ "w3wp.exe"
+| where ProcessCommandLine has_any ("machineKey","validationKey","decryptionKey","AutoGenKey","aspnet_regiis")
+| project Timestamp, DeviceName, FileName, ProcessCommandLine
