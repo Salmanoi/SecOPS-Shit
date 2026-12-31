@@ -1,0 +1,3 @@
+#event_simpleName=ProcessRollup2 event_platform=Win
+| CommandLine=/NEMESIIS|__NEM_|\\Windows\\TEMP\\o_[a-z0-9]{6}\.txt|(nmx|nem)_[0-9a-f]{8}\.txt|echo RCE:&set \/a|set \/a \d{8}-1/i
+| table([@timestamp, ComputerName, ParentBaseFileName, FileName, CommandLine])
