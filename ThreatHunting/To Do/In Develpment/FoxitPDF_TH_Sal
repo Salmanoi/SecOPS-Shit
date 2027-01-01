@@ -13,4 +13,4 @@ union isfuzzy=true
   | where TimeGenerated > lookback
   | where IPAddress in (badips)
   | project TimeGenerated, Source="CloudAppEvents", IP=IPAddress, Actor=AccountDisplayName, Action=ActionType, UserAgent)
-sort by TimeGenerated asc
+| sort by TimeGenerated asc
