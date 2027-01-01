@@ -1,0 +1,16 @@
+let lookback = ago(30d);
+let badips = dynamic(["149.88.98.71"]);
+union isfuzzy=true
+  (GraphAPIAuditEvents
+  | where TimeGenerated > lookback
+  | where IpAddress in (badips)
+  | project TimeGenerated, Source="GraphAPIAuditEvents", IP=IpAddress, Actor=ServicePrincipalId, Appid=ApplicationId, Action=strcat(RequestMethod, " ", RequestUri), Result=ResponseStatusCode), // had to contatenate otherwise its messy
+  (EntraIdSpnSignInEvents
+  | where TimeGenerated > lookback
+  | where IPAddress in (badips)
+  | project TimeGenerated, Source="EntraIdSpnSignInEvents", IP=IPAddress, Actor=ServicePrincipalName, AppID=ApplicationId, Application=ResourceDisplayName, Result=tostring(ErrorCode), UserAgent),
+  (CloudAppEvents
+  | where TimeGenerated > lookback
+  | where IPAddress in (badips)
+  | project TimeGenerated, Source="CloudAppEvents", IP=IPAddress, Actor=AccountDisplayName, Action=ActionType, UserAgent)
+sort by TimeGenerated asc
