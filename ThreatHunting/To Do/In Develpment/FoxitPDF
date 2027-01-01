@@ -1,1 +1,23 @@
 https://www.linkedin.com/posts/huntress-is-observing-mass-malicious-sign-ins-share-7544448859863715840-ukja/
+
+let IOCip = dynamic(["149.88.98.71"]);
+let Lookback = 30d;
+let SPs = AADServicePrincipalSignInLogs
+    | where TimeGenerated > ago(Lookback)
+    | where IPAddress in (IOCip) and ResultType == "0"
+    | distinct ServicePrincipalId;
+union isfuzzy=true
+    (MicrosoftGraphActivityLogs
+        | where ServicePrincipalId in (SPs) or IPAddress in (IOCip)
+        | project TimeGenerated, Source="Graph", Actor=ServicePrincipalId, IP=IPAddress,
+                  Action=strcat(RequestMethod, " ", RequestUri), Result=tostring(ResponseStatusCode)),
+    (AuditLogs
+        | extend Actor = tostring(InitiatedBy.app.servicePrincipalId)
+        | where Actor in (SPs)
+        | project TimeGenerated, Source="Audit", Actor, IP="", Action=OperationName, Result),
+    (AzureActivity
+        | where Caller in (SPs) or IPAddress in (IOCip)
+        | project TimeGenerated, Source="Azure", Actor=Caller, IP=CallerIpAddress,
+                  Action=OperationNameValue, Result=ActivityStatusValue)
+| where TimeGenerated > ago(Lookback)
+| order by TimeGenerated asc
