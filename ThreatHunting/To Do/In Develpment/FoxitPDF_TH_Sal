@@ -1,5 +1,5 @@
 let lookback = ago(30d);
-let badips = dynamic(["149.88.98.71"]);
+let badips = dynamic(["149.88.98.71"]); // allowed it to be dynamic if more IOCs come out 
 union isfuzzy=true
   (GraphAPIAuditEvents
   | where TimeGenerated > lookback
